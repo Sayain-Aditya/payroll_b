@@ -7,6 +7,7 @@ const { parseExcel } = require('../utils/parseExcel');
 const { autoCl, daysInMonth } = require('../utils/calc');
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 const assertMonth = (m) => {
   if (!MONTH_RE.test(m || '')) throw new ApiError(400, 'month is required in YYYY-MM format');
 };
@@ -152,12 +153,12 @@ exports.importExcel = asyncHandler(async (req, res) => {
   let created = 0, updated = 0;
   await Promise.all(rows.map(async (p, i) => {
     const emp = empDocs[i];
-    const day = p.day ?? daysInMonth(month);
+    const day = p.day ?? 30;
     const cl = p.cl ?? autoCl(emp.doj, month);
-    const present = p.present ?? day - cl;
+    const present = p.present ?? 0;
     const leave = p.leave ?? 0;
     const ew = p.ew ?? 0;
-    const absent = p.absent ?? Math.max(0, day - present - leave - cl);
+    const absent = p.absent ?? 0;
     const ctc = p.ctc ?? emp.ctc;
     const result = await Sheet.findOneAndUpdate(
       { employeeId: emp._id },

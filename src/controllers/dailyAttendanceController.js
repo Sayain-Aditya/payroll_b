@@ -107,7 +107,7 @@ async function syncSheetFromDaily(month, employeeIds, forceAll = false) {
                   + statuses.filter((s) => s === 'halfday').length * 0.5
                   + holidayCount;
     const leave   = statuses.filter((s) => s === 'leave').length;
-    const absent  = statuses.filter((s) => s === 'absent').length;
+    const absent  = statuses.length === 0 ? 0 : statuses.filter((s) => s === 'absent').length;
     const emp = empMap[eid];
     const cl = emp ? autoCl(emp.doj, month) : 0;
     const ctc = emp?.ctc ?? 0;
@@ -135,19 +135,27 @@ exports.getEmployeeCalendar = asyncHandler(async (req, res) => {
   res.json({ employeeId: id, month, calendar });
 });
 
-// POST /api/daily/sync?month=YYYY-MM  -> re-aggregate entire month into Sheet
+// POST /api/daily/sync?month=YYYY-MM&company=  -> re-aggregate entire month into Sheet
 exports.syncMonth = asyncHandler(async (req, res) => {
-  const { month } = req.query;
+  const { month, company } = req.query;
   if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new ApiError(400, 'month is required in YYYY-MM format');
 
-  // find all employees who have any daily record this month
   const records = await DailyAttendance.find({
     date: { $gte: `${month}-01`, $lte: `${month}-31` },
   }).distinct('employee');
 
   if (!records.length) return res.json({ month, synced: 0 });
 
-  const employeeIds = records.map((id) => String(id));
-  await syncSheetFromDaily(month, employeeIds, false); // respect manualOverride — locked rows are skipped
+  let employeeIds = records.map((id) => String(id));
+
+  // filter by company if provided
+  if (company) {
+    const companyEmps = await Employee.find({ _id: { $in: employeeIds }, company, deletedAt: null }, '_id').lean();
+    employeeIds = companyEmps.map((e) => String(e._id));
+  }
+
+  if (!employeeIds.length) return res.json({ month, synced: 0 });
+
+  await syncSheetFromDaily(month, employeeIds, false);
   res.json({ month, synced: employeeIds.length });
 });
