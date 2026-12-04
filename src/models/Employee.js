@@ -12,6 +12,7 @@ const employeeSchema = new mongoose.Schema(
     accountNo: { type: String, trim: true, default: '' },
     ifsc: { type: String, trim: true, default: '' },
     company: { type: String, trim: true, default: '' },
+    remark: { type: String, trim: true, default: '' },
     deletedAt: { type: Date, default: null },
   },
   { timestamps: true }

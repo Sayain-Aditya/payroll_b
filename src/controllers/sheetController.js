@@ -37,7 +37,7 @@ exports.addToSheet = asyncHandler(async (req, res) => {
   for (const eid of employeeIds) {
     const emp = empMap[eid];
     if (!emp) continue;
-    const day = daysInMonth(month);
+    const day = 30;
     const cl = autoCl(emp.doj, month);
     try {
       const row = await Sheet.create({ employeeId: eid, month, ctc: emp.ctc, day, present: 0, leave: 0, ew: 0, cl, absent: 0, holiday: holidayCount, manualOverride: true });
