@@ -1,7 +1,18 @@
 const Employee = require('../models/Employee');
-const Sheet = require('../models/Sheet');
+const { getSheetModel } = require('../models/Sheet');
+const mongoose = require('mongoose');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
+
+// soft-delete or restore this employee's rows across ALL monthly sheet collections
+async function updateAllSheets(employeeId, update) {
+  const collections = await mongoose.connection.db.listCollections().toArray();
+  const sheetCols = collections.map((c) => c.name).filter((n) => n.startsWith('sheet_'));
+  await Promise.all(sheetCols.map((col) => {
+    const month = col.replace('sheet_', '').replace('_', '-');
+    return getSheetModel(month).updateMany({ employeeId }, { $set: update });
+  }));
+}
 
 // GET /api/employees
 exports.listEmployees = asyncHandler(async (req, res) => {
@@ -44,7 +55,7 @@ exports.deleteEmployee = asyncHandler(async (req, res) => {
   );
   if (!emp) throw new ApiError(404, 'Employee not found');
   // Soft-delete all sheet rows for this employee too
-  await Sheet.updateMany({ employeeId: req.params.id, deletedAt: null }, { $set: { deletedAt: new Date() } });
+  await updateAllSheets(req.params.id, { deletedAt: new Date() });
   res.json({ ok: true });
 });
 
@@ -56,7 +67,7 @@ exports.restoreEmployee = asyncHandler(async (req, res) => {
     { new: true }
   );
   if (!emp) throw new ApiError(404, 'Deleted employee not found');
-  await Sheet.updateMany({ employeeId: req.params.id }, { $set: { deletedAt: null } });
+  await updateAllSheets(req.params.id, { deletedAt: null });
   res.json(toEmp(emp.toJSON()));
 });
 
