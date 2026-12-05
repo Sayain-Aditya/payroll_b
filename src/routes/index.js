@@ -5,5 +5,6 @@ router.use('/sheet', require('./sheetRoutes'));
 router.use('/alerts', require('./alertRoutes'));
 router.use('/holidays', require('./holidayRoutes'));
 router.use('/daily', require('./dailyRoutes'));
+router.use('/settings', require('./settingsRoutes'));
 
 module.exports = router;

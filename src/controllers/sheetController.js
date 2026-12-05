@@ -4,10 +4,9 @@ const { getSheetModel } = require('../models/Sheet');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { parseExcel } = require('../utils/parseExcel');
-const { autoCl, daysInMonth } = require('../utils/calc');
+const { autoCl, calcRow, getSettings } = require('../utils/calc');
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-
 const assertMonth = (m) => {
   if (!MONTH_RE.test(m || '')) throw new ApiError(400, 'month is required in YYYY-MM format');
 };
@@ -16,11 +15,14 @@ const assertMonth = (m) => {
 exports.getSheet = asyncHandler(async (req, res) => {
   assertMonth(req.query.month);
   const Sheet = getSheetModel(req.query.month);
-  const rows = await Sheet.find({ deletedAt: null }, '-deletedAt -createdAt -updatedAt -__v').sort({ createdAt: 1 }).lean();
+  const [rows, settings] = await Promise.all([
+    Sheet.find({ deletedAt: null }, '-deletedAt -createdAt -updatedAt -__v').sort({ createdAt: 1 }).lean(),
+    getSettings(),
+  ]);
   const empIds = [...new Set(rows.map((r) => String(r.employeeId)))];
   const emps = await Employee.find({ _id: { $in: empIds } }, 'name designation dept place doj ctc company').lean();
   const empMap = Object.fromEntries(emps.map((e) => [String(e._id), e]));
-  res.json({ rows: rows.map((r, i) => mergeRow(r, empMap[String(r.employeeId)], i + 1, req.query.month)) });
+  res.json({ rows: rows.map((r, i) => calcRow(mergeRow(r, empMap[String(r.employeeId)], i + 1, req.query.month), settings)) });
 });
 
 // POST /api/sheet/add   body: { month, employeeIds: [] }
@@ -29,17 +31,19 @@ exports.addToSheet = asyncHandler(async (req, res) => {
   assertMonth(month);
   if (!Array.isArray(employeeIds) || !employeeIds.length) throw new ApiError(400, 'employeeIds array is required');
   const Sheet = getSheetModel(month);
-
-  const emps = await Employee.find({ _id: { $in: employeeIds } }).lean({ transform: false });
+  const [emps, settings, holidayCount] = await Promise.all([
+    Employee.find({ _id: { $in: employeeIds } }).lean({ transform: false }),
+    getSettings(),
+    Holiday.countDocuments({ month }),
+  ]);
   const empMap = Object.fromEntries(emps.map((e) => [String(e._id), e]));
-  const holidayCount = await Holiday.countDocuments({ month });
+  const day = settings.defaultDays ?? 30;
 
   const added = [];
   for (const eid of employeeIds) {
     const emp = empMap[eid];
     if (!emp) continue;
-    const day = 30;
-    const cl = autoCl(emp.doj, month);
+    const cl = autoCl(emp.doj, month, settings);
     try {
       const row = await Sheet.create({ employeeId: eid, month, ctc: emp.ctc, day, present: 0, leave: 0, ew: 0, cl, absent: 0, holiday: holidayCount, manualOverride: true });
       added.push(mergeRow(row.toObject(), emp, 0, month));
@@ -63,7 +67,7 @@ exports.addToSheet = asyncHandler(async (req, res) => {
   const allEmpMap = Object.fromEntries(allEmps.map((e) => [String(e._id), e]));
   const addedIds = new Set(added.map((r) => r.id));
   const result = allRows
-    .map((r, i) => mergeRow(r, allEmpMap[String(r.employeeId)], i + 1, month))
+    .map((r, i) => calcRow(mergeRow(r, allEmpMap[String(r.employeeId)], i + 1, month), settings))
     .filter((r) => addedIds.has(r.id));
 
   res.status(201).json({ rows: result });
@@ -88,46 +92,38 @@ exports.updateRow = asyncHandler(async (req, res) => {
   row.manualOverride = true;
   await row.save();
 
-  const emp = await Employee.findById(row.employeeId).lean({ transform: false });
-  res.json(mergeRow(row.toObject(), emp, null, month));
+  const [emp, settings] = await Promise.all([
+    Employee.findById(row.employeeId).lean({ transform: false }),
+    getSettings(),
+  ]);
+  res.json(calcRow(mergeRow(row.toObject(), emp, null, month), settings));
 });
 
 // POST /api/sheet/:id/override
 exports.setOverride = asyncHandler(async (req, res) => {
   assertMonth(req.query.month || '');
   const Sheet = getSheetModel(req.query.month);
-  const row = await Sheet.findByIdAndUpdate(
-    req.params.id,
-    { $set: { manualOverride: true } },
-    { new: true }
-  );
+  const row = await Sheet.findByIdAndUpdate(req.params.id, { $set: { manualOverride: true } }, { new: true });
   if (!row) throw new ApiError(404, 'Row not found');
-  const emp = await Employee.findById(row.employeeId).lean({ transform: false });
-  res.json(mergeRow(row.toObject(), emp, null, req.query.month));
+  const [emp, settings] = await Promise.all([Employee.findById(row.employeeId).lean({ transform: false }), getSettings()]);
+  res.json(calcRow(mergeRow(row.toObject(), emp, null, req.query.month), settings));
 });
 
 // DELETE /api/sheet/:id/override
 exports.resetOverride = asyncHandler(async (req, res) => {
   assertMonth(req.query.month || '');
   const Sheet = getSheetModel(req.query.month);
-  const row = await Sheet.findByIdAndUpdate(
-    req.params.id,
-    { $set: { manualOverride: false } },
-    { new: true }
-  );
+  const row = await Sheet.findByIdAndUpdate(req.params.id, { $set: { manualOverride: false } }, { new: true });
   if (!row) throw new ApiError(404, 'Row not found');
-  const emp = await Employee.findById(row.employeeId).lean({ transform: false });
-  res.json(mergeRow(row.toObject(), emp, null, req.query.month));
+  const [emp, settings] = await Promise.all([Employee.findById(row.employeeId).lean({ transform: false }), getSettings()]);
+  res.json(calcRow(mergeRow(row.toObject(), emp, null, req.query.month), settings));
 });
 
 // DELETE /api/sheet/:id  (soft delete)
 exports.deleteRow = asyncHandler(async (req, res) => {
   assertMonth(req.query.month || '');
   const Sheet = getSheetModel(req.query.month);
-  const row = await Sheet.findOneAndUpdate(
-    { _id: req.params.id, deletedAt: null },
-    { $set: { deletedAt: new Date() } }
-  );
+  const row = await Sheet.findOneAndUpdate({ _id: req.params.id, deletedAt: null }, { $set: { deletedAt: new Date() } });
   if (!row) throw new ApiError(404, 'Row not found');
   res.json({ ok: true });
 });
@@ -138,6 +134,7 @@ exports.importExcel = asyncHandler(async (req, res) => {
   if (!req.file) throw new ApiError(400, 'Excel file is required (field name: file)');
   const month = req.body.month;
   const Sheet = getSheetModel(month);
+  const settings = await getSettings();
 
   const { rows, warnings } = parseExcel(req.file.buffer, req.body.company || '');
   if (!rows.length) throw new ApiError(400, 'No employee rows found in the sheet');
@@ -153,8 +150,8 @@ exports.importExcel = asyncHandler(async (req, res) => {
   let created = 0, updated = 0;
   await Promise.all(rows.map(async (p, i) => {
     const emp = empDocs[i];
-    const day = p.day ?? 30;
-    const cl = p.cl ?? autoCl(emp.doj, month);
+    const day = p.day ?? settings.defaultDays ?? 30;
+    const cl = p.cl ?? autoCl(emp.doj, month, settings);
     const present = p.present ?? 0;
     const leave = p.leave ?? 0;
     const ew = p.ew ?? 0;

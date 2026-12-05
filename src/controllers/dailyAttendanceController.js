@@ -4,7 +4,7 @@ const Employee = require('../models/Employee');
 const { getSheetModel } = require('../models/Sheet');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
-const { autoCl, daysInMonth } = require('../utils/calc');
+const { autoCl, daysInMonth, getSettings } = require('../utils/calc');
 
 const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const assertDate = (d) => {
@@ -89,14 +89,11 @@ async function syncSheetFromDaily(month, employeeIds, forceAll = false) {
 
   const emps = await Employee.find({ _id: { $in: objIds } }).lean();
   const empMap = Object.fromEntries(emps.map((e) => [String(e._id), e]));
-
   const Sheet = getSheetModel(month);
-
-  // fetch existing sheet rows to check manualOverride
   const existingRows = await Sheet.find({ employeeId: { $in: objIds } }).lean();
   const overrideMap = Object.fromEntries(existingRows.map((r) => [String(r.employeeId), r.manualOverride]));
-
-  const day = daysInMonth(month);
+  const settings = await getSettings();
+  const day = settings.defaultDays ?? 30;
 
   await Promise.all(employeeIds.map(async (eid) => {
     if (!forceAll && overrideMap[eid]) return;
@@ -109,7 +106,7 @@ async function syncSheetFromDaily(month, employeeIds, forceAll = false) {
     const leave   = statuses.filter((s) => s === 'leave').length;
     const absent  = statuses.length === 0 ? 0 : statuses.filter((s) => s === 'absent').length;
     const emp = empMap[eid];
-    const cl = emp ? autoCl(emp.doj, month) : 0;
+    const cl = emp ? autoCl(emp.doj, month, settings) : 0;
     const ctc = emp?.ctc ?? 0;
 
     await Sheet.findOneAndUpdate(
