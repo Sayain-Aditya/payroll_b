@@ -3,6 +3,7 @@ const { getSheetModel } = require('../models/Sheet');
 const mongoose = require('mongoose');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
+const { calcRow, getSettings } = require('../utils/calc');
 
 // soft-delete or restore this employee's rows across ALL monthly sheet collections
 async function updateAllSheets(employeeId, update) {
@@ -73,12 +74,21 @@ exports.restoreEmployee = asyncHandler(async (req, res) => {
 
 // GET /api/employees/:id/history
 exports.getHistory = asyncHandler(async (req, res) => {
-  const [emp, rows] = await Promise.all([
-    Employee.findById(req.params.id, '-deletedAt -createdAt -updatedAt -__v').lean(),
-    Sheet.find({ employeeId: req.params.id, deletedAt: null }, '-deletedAt -createdAt -updatedAt -__v').sort({ month: -1 }).lean(),
-  ]);
+  const emp = await Employee.findById(req.params.id, '-deletedAt -createdAt -updatedAt -__v').lean();
   if (!emp) throw new ApiError(404, 'Employee not found');
-  res.json({ rows: rows.map((r) => mergeEmp(r, emp)) });
+
+  const collections = await mongoose.connection.db.listCollections().toArray();
+  const sheetCols = collections.map((c) => c.name).filter((n) => n.startsWith('sheet_'));
+  const settings = await getSettings();
+
+  const allRows = (await Promise.all(
+    sheetCols.map((col) => {
+      const month = col.replace('sheet_', '').replace('_', '-');
+      return getSheetModel(month).find({ employeeId: req.params.id, deletedAt: null }).lean();
+    })
+  )).flat().sort((a, b) => b.month?.localeCompare(a.month));
+
+  res.json({ rows: allRows.map((r) => calcRow(mergeEmp(r, emp), settings)) });
 });
 
 // ---- helpers ----
@@ -104,11 +114,15 @@ function mergeEmp(row, emp) {
     ew: row.ew,
     cl: row.cl,
     absent: row.absent,
+    absentOverride: row.absentOverride ?? null,
+    holiday: row.holiday ?? 0,
+    remark: row.remark ?? '',
     name: emp.name,
     designation: emp.designation,
     dept: emp.dept,
     place: emp.place,
     doj: emp.doj,
+    company: emp.company || '',
     bankName: emp.bankName || '', accountNo: emp.accountNo || '', ifsc: emp.ifsc || '',
   };
 }
