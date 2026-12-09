@@ -53,11 +53,8 @@ exports.getAlerts = asyncHandler(async (req, res) => {
     const hasAttendance = (row.present || 0) > 0 || (row.leave || 0) > 0 || (row.ew || 0) > 0;
     if (!hasAttendance) continue;
 
-    // 2. High absence — only when absentOverride is explicitly set, or absent days are high
-    const rowDay = row.day || day;
-    const absent = row.absentOverride != null
-      ? row.absentOverride
-      : Math.max(0, rowDay - (row.present || 0) - (row.leave || 0) - (row.cl || 0) - (row.ew || 0) - (row.holiday || 0));
+    // 2. High absence — only use explicitly recorded absent value, never derive from day-present
+    const absent = row.absentOverride != null ? row.absentOverride : (row.absent || 0);
     if (absent >= HIGH_ABSENT_DAYS) {
       alerts.push({ type: 'high_absence', severity: 'error', empId, empName, dept: emp.dept, message: `${empName} is absent ${absent} day${absent > 1 ? 's' : ''} this month`, value: absent });
     }
