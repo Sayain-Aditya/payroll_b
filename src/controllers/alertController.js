@@ -48,29 +48,23 @@ exports.getAlerts = asyncHandler(async (req, res) => {
     const empName = emp.name;
     const empId = eid;
 
-    // 1. Missing attendance
-    if (!row) {
-      alerts.push({ type: 'missing_attendance', severity: 'warn', empId, empName, dept: emp.dept, message: `No attendance recorded for ${empName}` });
-      continue; // no row = skip other checks
-    }
+    // 1. Skip employees with no sheet row or no attendance entered
+    if (!row) continue;
+    const hasAttendance = (row.present || 0) > 0 || (row.leave || 0) > 0 || (row.ew || 0) > 0;
+    if (!hasAttendance) continue;
 
-    // 2. High absence
-    const absent = row.absentOverride ?? Math.max(0, (row.day || day) - (row.present || 0) - (row.leave || 0) - (row.cl || 0));
+    // 2. High absence — only when absentOverride is explicitly set, or absent days are high
+    const rowDay = row.day || day;
+    const absent = row.absentOverride != null
+      ? row.absentOverride
+      : Math.max(0, rowDay - (row.present || 0) - (row.leave || 0) - (row.cl || 0) - (row.ew || 0) - (row.holiday || 0));
     if (absent >= HIGH_ABSENT_DAYS) {
       alerts.push({ type: 'high_absence', severity: 'error', empId, empName, dept: emp.dept, message: `${empName} is absent ${absent} day${absent > 1 ? 's' : ''} this month`, value: absent });
     }
 
-    // 3. Data check — present+leave+cl+absent != day, CTC=0, missing DOJ
-    const rowDay = row.day || day;
-    const sum = (row.present || 0) + (row.leave || 0) + (row.cl || 0) + absent;
-    if (Math.abs(sum - rowDay) > 0.01) {
-      alerts.push({ type: 'data_check', severity: 'warn', empId, empName, dept: emp.dept, message: `${empName}: attendance sum (${sum}) ≠ working days (${rowDay})` });
-    }
-    if (!emp.ctc || emp.ctc === 0) {
+    // 3. Data check — CTC=0 only for employees with attendance entered
+    if (hasAttendance && (!emp.ctc || emp.ctc === 0)) {
       alerts.push({ type: 'data_check', severity: 'warn', empId, empName, dept: emp.dept, message: `${empName} has CTC set to ₹0` });
-    }
-    if (!emp.doj) {
-      alerts.push({ type: 'data_check', severity: 'warn', empId, empName, dept: emp.dept, message: `${empName} has no date of joining` });
     }
 
     // 4. Salary drop vs last month
