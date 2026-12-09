@@ -51,9 +51,9 @@ exports.calcRow = (r, settings) => {
 
   const totalWorking    = n(r.present) + n(r.ew) + cl + holiday;
   const dayDeduction    = n(r.leave) + absent * deductionPerAbsent;
-  const totalAttendance = Math.max(0, day - dayDeduction);
+  const totalAttendance = Math.max(0, day - dayDeduction + n(r.ew));
 
-  const perDay    = day > 0 ? n(r.ctc) / day : 0;
+  const perDay    = n(r.ctc) / 30;
   const hasData   = n(r.present) + n(r.leave) + n(r.ew) + n(r.cl) + n(r.absent) > 0;
   const netSalary = hasData ? Math.max(0, Math.round(perDay * totalAttendance)) : 0;
 

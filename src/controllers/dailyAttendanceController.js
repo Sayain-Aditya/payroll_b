@@ -45,23 +45,36 @@ exports.saveDaily = asyncHandler(async (req, res) => {
   assertDate(date);
   if (!Array.isArray(records) || !records.length) throw new ApiError(400, 'records array is required');
 
-  const VALID = ['present', 'absent', 'leave', 'halfday', 'holiday'];
-  const ops = records.map(({ employeeId, status }) => {
+  const VALID = ['present', 'absent', 'leave', 'halfday', 'holiday', 'extrawork'];
+  const toSet    = [];
+  const toDelete = [];
+
+  for (const { employeeId, status } of records) {
     if (!employeeId) throw new ApiError(400, 'employeeId is required in each record');
-    if (!VALID.includes(status)) throw new ApiError(400, `Invalid status "${status}"`);
-    return {
+    if (status === null || status === undefined) {
+      toDelete.push(new mongoose.Types.ObjectId(employeeId));
+    } else {
+      if (!VALID.includes(status)) throw new ApiError(400, `Invalid status "${status}"`);
+      toSet.push({ employeeId, status });
+    }
+  }
+
+  const ops = [
+    ...toSet.map(({ employeeId, status }) => ({
       updateOne: {
         filter: { employee: new mongoose.Types.ObjectId(employeeId), date },
         update: { $set: { status } },
         upsert: true,
       },
-    };
-  });
+    })),
+    ...toDelete.map((empObjId) => ({
+      deleteOne: { filter: { employee: empObjId, date } },
+    })),
+  ];
 
-  await DailyAttendance.bulkWrite(ops);
+  if (ops.length) await DailyAttendance.bulkWrite(ops);
 
-  // derive month from date and sync affected employees' sheet rows
-  const month = date.slice(0, 7); // YYYY-MM
+  const month = date.slice(0, 7);
   const affectedIds = [...new Set(records.map((r) => r.employeeId))];
   await syncSheetFromDaily(month, affectedIds);
 
@@ -100,6 +113,7 @@ async function syncSheetFromDaily(month, employeeIds, forceAll = false) {
 
     const statuses = byEmp[eid] || [];
     const holidayCount = statuses.filter((s) => s === 'holiday').length;
+    const ewCount   = statuses.filter((s) => s === 'extrawork').length;
     const present = statuses.filter((s) => s === 'present').length
                   + statuses.filter((s) => s === 'halfday').length * 0.5
                   + holidayCount;
@@ -111,7 +125,7 @@ async function syncSheetFromDaily(month, employeeIds, forceAll = false) {
 
     await Sheet.findOneAndUpdate(
       { employeeId: eid },
-      { $set: { month, present, leave, absent, holiday: holidayCount, absentOverride: null, day, cl, ctc, deletedAt: null, ...(forceAll && { manualOverride: false }) } },
+      { $set: { month, present, leave, absent, ew: ewCount, holiday: holidayCount, absentOverride: null, day, cl, ctc, deletedAt: null, ...(forceAll && { manualOverride: false }) } },
       { upsert: true, new: true }
     );
   }));
