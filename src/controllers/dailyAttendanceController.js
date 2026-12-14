@@ -117,8 +117,7 @@ async function syncSheetFromDaily(month, employeeIds, forceAll = false) {
     const holidayCount = statuses.filter((s) => s === 'holiday').length;
     const ewCount   = statuses.filter((s) => s === 'extrawork').length;
     const present = statuses.filter((s) => s === 'present').length
-                  + statuses.filter((s) => s === 'halfday').length * 0.5
-                  + holidayCount;
+                  + statuses.filter((s) => s === 'halfday').length * 0.5;
     const leave   = statuses.filter((s) => s === 'leave').length;
     const absent  = statuses.filter((s) => s === 'absent').length;
     const emp = empMap[eid];
