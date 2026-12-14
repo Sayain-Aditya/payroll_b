@@ -6,6 +6,8 @@ const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { autoCl, daysInMonth, getSettings } = require('../utils/calc');
 
+const { parseMonthlyAttendance } = require('../utils/parseMonthlyAttendance');
+
 const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const assertDate = (d) => {
   if (!DATE_RE.test(d || '')) throw new ApiError(400, 'date is required in YYYY-MM-DD format');
@@ -118,7 +120,7 @@ async function syncSheetFromDaily(month, employeeIds, forceAll = false) {
                   + statuses.filter((s) => s === 'halfday').length * 0.5
                   + holidayCount;
     const leave   = statuses.filter((s) => s === 'leave').length;
-    const absent  = statuses.length === 0 ? 0 : statuses.filter((s) => s === 'absent').length;
+    const absent  = statuses.filter((s) => s === 'absent').length;
     const emp = empMap[eid];
     const cl = emp ? autoCl(emp.doj, month, settings) : 0;
     const ctc = emp?.ctc ?? 0;
@@ -144,6 +146,59 @@ exports.getEmployeeCalendar = asyncHandler(async (req, res) => {
 
   const calendar = Object.fromEntries(records.map((r) => [r.date, r.status]));
   res.json({ employeeId: id, month, calendar });
+});
+
+// POST /api/daily/import  multipart: file, month
+exports.importMonthlyAttendance = asyncHandler(async (req, res) => {
+  const { month } = req.body;
+  if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new ApiError(400, 'month is required in YYYY-MM format');
+  if (!req.file) throw new ApiError(400, 'Excel file is required (field name: file)');
+
+  const { records, warnings } = parseMonthlyAttendance(req.file.buffer, month);
+  if (!records.length) throw new ApiError(400, 'No attendance records found in the sheet');
+
+  // Resolve employee names → IDs (exact → case-insensitive → word-subset match)
+  const names = [...new Set(records.map((r) => r.name))];
+  const emps = await Employee.find({ deletedAt: null }, '_id name').lean();
+  const nameToId = {};
+  for (const name of names) {
+    const lower = name.toLowerCase();
+    const words = lower.split(/\s+/).filter(Boolean);
+    const match =
+      emps.find((e) => e.name.toLowerCase() === lower) ||
+      emps.find((e) => e.name.toLowerCase().includes(lower)) ||
+      emps.find((e) => words.every((w) => e.name.toLowerCase().includes(w))) ||
+      emps.find((e) => {
+        const eWords = e.name.toLowerCase().split(/\s+/);
+        return words.some((w) => w.length >= 3 && eWords.some((ew) => ew.startsWith(w) || w.startsWith(ew)));
+      });
+    if (match) nameToId[name] = String(match._id);
+  }
+
+  const ops = [];
+  const skipped = [];
+  for (const { name, date, status } of records) {
+    const empId = nameToId[name];
+    if (!empId) { skipped.push(name); continue; }
+    ops.push({
+      updateOne: {
+        filter: { employee: new mongoose.Types.ObjectId(empId), date },
+        update: { $set: { status } },
+        upsert: true,
+      },
+    });
+  }
+
+  if (ops.length) await DailyAttendance.bulkWrite(ops);
+
+  // Sync sheet for all affected employees
+  const affectedIds = [...new Set(Object.values(nameToId))];
+  if (affectedIds.length) await syncSheetFromDaily(month, affectedIds, false);
+
+  const uniqueSkipped = [...new Set(skipped)];
+  if (uniqueSkipped.length) warnings.push(`${uniqueSkipped.length} employee(s) not found: ${uniqueSkipped.slice(0, 3).join(', ')}${uniqueSkipped.length > 3 ? '…' : ''}`);
+
+  res.json({ month, total: ops.length, employees: affectedIds.length, warnings });
 });
 
 // POST /api/daily/sync?month=YYYY-MM&company=  -> re-aggregate entire month into Sheet
