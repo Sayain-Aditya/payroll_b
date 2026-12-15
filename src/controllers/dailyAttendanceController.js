@@ -88,11 +88,14 @@ exports.saveDaily = asyncHandler(async (req, res) => {
 async function syncSheetFromDaily(month, employeeIds, forceAll = false) {
   const objIds = employeeIds.map((id) => new mongoose.Types.ObjectId(id));
 
-  // fetch all daily records for these employees in this month
-  const daily = await DailyAttendance.find({
-    employee: { $in: objIds },
-    date: { $gte: `${month}-01`, $lte: `${month}-31` },
-  }).lean();
+  const [daily, emps, settings] = await Promise.all([
+    DailyAttendance.find({
+      employee: { $in: objIds },
+      date: { $gte: `${month}-01`, $lte: `${month}-31` },
+    }).lean(),
+    Employee.find({ _id: { $in: objIds } }).lean(),
+    getSettings(),
+  ]);
 
   // group by employee
   const byEmp = {};
@@ -102,34 +105,42 @@ async function syncSheetFromDaily(month, employeeIds, forceAll = false) {
     byEmp[eid].push(r.status);
   }
 
-  const emps = await Employee.find({ _id: { $in: objIds } }).lean();
   const empMap = Object.fromEntries(emps.map((e) => [String(e._id), e]));
   const Sheet = getSheetModel(month);
-  const existingRows = await Sheet.find({ employeeId: { $in: objIds } }).lean();
-  const overrideMap = Object.fromEntries(existingRows.map((r) => [String(r.employeeId), r.manualOverride]));
-  const settings = await getSettings();
   const day = settings.defaultDays ?? 30;
 
-  await Promise.all(employeeIds.map(async (eid) => {
-    if (!forceAll && overrideMap[eid]) return;
+  // only fetch override map when not forcing all (to skip locked rows)
+  let overrideMap = {};
+  if (!forceAll) {
+    const existingRows = await Sheet.find({ employeeId: { $in: objIds } }, 'employeeId manualOverride').lean();
+    overrideMap = Object.fromEntries(existingRows.map((r) => [String(r.employeeId), r.manualOverride]));
+  }
+
+  const ops = [];
+  for (const eid of employeeIds) {
+    if (!forceAll && overrideMap[eid]) continue;
 
     const statuses = byEmp[eid] || [];
     const holidayCount = statuses.filter((s) => s === 'holiday').length;
-    const ewCount   = statuses.filter((s) => s === 'extrawork').length;
-    const present = statuses.filter((s) => s === 'present').length
-                  + statuses.filter((s) => s === 'halfday').length * 0.5;
-    const leave   = statuses.filter((s) => s === 'leave').length;
-    const absent  = statuses.filter((s) => s === 'absent').length;
+    const ewCount      = statuses.filter((s) => s === 'extrawork').length;
+    const present      = statuses.filter((s) => s === 'present').length
+                       + statuses.filter((s) => s === 'halfday').length * 0.5;
+    const leave        = statuses.filter((s) => s === 'leave').length;
+    const absent       = statuses.filter((s) => s === 'absent').length;
     const emp = empMap[eid];
-    const cl = emp ? autoCl(emp.doj, month, settings) : 0;
+    const cl  = emp ? autoCl(emp.doj, month, settings) : 0;
     const ctc = emp?.ctc ?? 0;
 
-    await Sheet.findOneAndUpdate(
-      { employeeId: eid },
-      { $set: { month, present, leave, absent, ew: ewCount, holiday: holidayCount, absentOverride: null, day, cl, ctc, deletedAt: null, ...(forceAll && { manualOverride: false }) } },
-      { upsert: true, new: true }
-    );
-  }));
+    ops.push({
+      updateOne: {
+        filter: { employeeId: new mongoose.Types.ObjectId(eid) },
+        update: { $set: { month, present, leave, absent, ew: ewCount, holiday: holidayCount, absentOverride: null, day, cl, ctc, deletedAt: null, ...(forceAll && { manualOverride: false }) } },
+        upsert: true,
+      },
+    });
+  }
+
+  if (ops.length) await Sheet.bulkWrite(ops, { ordered: false });
 }
 
 // GET /api/daily/employee/:id?month=YYYY-MM  -> calendar data for one employee
@@ -205,18 +216,18 @@ exports.syncMonth = asyncHandler(async (req, res) => {
   const { month, company } = req.query;
   if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new ApiError(400, 'month is required in YYYY-MM format');
 
-  const records = await DailyAttendance.find({
-    date: { $gte: `${month}-01`, $lte: `${month}-31` },
-  }).distinct('employee');
+  const [distinctIds, companyEmps] = await Promise.all([
+    DailyAttendance.find({ date: { $gte: `${month}-01`, $lte: `${month}-31` } }).distinct('employee'),
+    company ? Employee.find({ company, deletedAt: null }, '_id').lean() : null,
+  ]);
 
-  if (!records.length) return res.json({ month, synced: 0 });
+  if (!distinctIds.length) return res.json({ month, synced: 0 });
 
-  let employeeIds = records.map((id) => String(id));
+  let employeeIds = distinctIds.map((id) => String(id));
 
-  // filter by company if provided
-  if (company) {
-    const companyEmps = await Employee.find({ _id: { $in: employeeIds }, company, deletedAt: null }, '_id').lean();
-    employeeIds = companyEmps.map((e) => String(e._id));
+  if (company && companyEmps) {
+    const companySet = new Set(companyEmps.map((e) => String(e._id)));
+    employeeIds = employeeIds.filter((id) => companySet.has(id));
   }
 
   if (!employeeIds.length) return res.json({ month, synced: 0 });

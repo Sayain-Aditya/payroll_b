@@ -11,5 +11,6 @@ const dailySchema = new mongoose.Schema(
 
 dailySchema.index({ employee: 1, date: 1 }, { unique: true });
 dailySchema.index({ date: 1 });
+dailySchema.index({ employee: 1, date: 1, status: 1 }); // covers sync aggregation
 
 module.exports = mongoose.model('DailyAttendance', dailySchema);

@@ -119,6 +119,16 @@ exports.resetOverride = asyncHandler(async (req, res) => {
   res.json(calcRow(mergeRow(row.toObject(), emp, null, req.query.month), settings));
 });
 
+// POST /api/sheet/bulk-lock?month=YYYY-MM  body: { ids, lock: true|false }
+exports.bulkOverride = asyncHandler(async (req, res) => {
+  assertMonth(req.query.month || '');
+  const { ids, lock } = req.body;
+  if (!Array.isArray(ids) || !ids.length) throw new ApiError(400, 'ids array is required');
+  const Sheet = getSheetModel(req.query.month);
+  await Sheet.updateMany({ _id: { $in: ids } }, { $set: { manualOverride: !!lock } });
+  res.json({ ok: true, updated: ids.length });
+});
+
 // DELETE /api/sheet/:id  (soft delete)
 exports.deleteRow = asyncHandler(async (req, res) => {
   assertMonth(req.query.month || '');

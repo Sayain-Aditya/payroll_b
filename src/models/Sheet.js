@@ -22,6 +22,7 @@ const sheetSchema = new mongoose.Schema(
 
 sheetSchema.index({ employeeId: 1 }, { unique: true });
 sheetSchema.index({ deletedAt: 1 });
+sheetSchema.index({ month: 1, deletedAt: 1 });
 
 sheetSchema.set('toJSON', {
   virtuals: false,

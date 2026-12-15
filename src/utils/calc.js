@@ -1,18 +1,22 @@
 const Settings = require('../models/Settings');
 
-// cached settings — refreshed on each sync/sheet load
+// cached settings — TTL of 60s so serverless instances don't re-fetch on every request
 let _settings = null;
+let _settingsAt = 0;
+const SETTINGS_TTL = 60_000;
 
 async function getSettings() {
-  if (_settings) return _settings;
+  const now = Date.now();
+  if (_settings && now - _settingsAt < SETTINGS_TTL) return _settings;
   let s = await Settings.findOne().lean();
   if (!s) s = await Settings.create({});
   _settings = s;
+  _settingsAt = now;
   return s;
 }
 
 // call this after settings are updated to bust cache
-exports.clearSettingsCache = () => { _settings = null; };
+exports.clearSettingsCache = () => { _settings = null; _settingsAt = 0; };
 
 exports.getSettings = getSettings;
 
